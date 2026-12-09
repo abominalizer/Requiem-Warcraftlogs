@@ -41,3 +41,18 @@ table.data tr:hover td {
 .num {
   @apply text-right tabular-nums;
 }
+/* always-visible horizontal scrollbar for wide tables */
+.scroll-x {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+.scroll-x::-webkit-scrollbar {
+  height: 8px;
+}
+.scroll-x::-webkit-scrollbar-thumb {
+  background: var(--color-line);
+  border-radius: 4px;
+}
+table.data tr:hover td.sticky {
+  background: var(--color-panel-2);
+}
