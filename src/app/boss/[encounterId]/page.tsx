@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SpellHitsSection } from "@/components/SpellHitsSection";
 import { Breadcrumbs, ErrorBox, Stat } from "@/components/ui";
 import { diffName, fmtDate, fmtHours, fmtTime, progressColor } from "@/lib/format";
 import type { GuildHome } from "@/lib/types";
@@ -12,10 +13,10 @@ export default async function BossPullsPage({
   searchParams,
 }: {
   params: Promise<{ encounterId: string }>;
-  searchParams: Promise<{ difficulty?: string }>;
+  searchParams: Promise<{ difficulty?: string; spell?: string }>;
 }) {
   const encounterId = Number((await params).encounterId);
-  const wanted = (await searchParams).difficulty;
+  const { difficulty: wanted, spell } = await searchParams;
   let home: GuildHome;
   try {
     home = await fetchGuildHome();
@@ -84,6 +85,8 @@ export default async function BossPullsPage({
         <Stat label="Time on boss" value={fmtHours(time)} />
         <Stat label="Avg pull" value={fmtTime(time / pulls.length)} />
       </div>
+
+      <SpellHitsSection home={home} encounterId={encounterId} difficulty={difficulty} selected={spell} nights={nights} />
 
       {nights.map(({ report, pulls: np }) => {
         const nightBest = Math.min(...np.map((p) => p.percent));

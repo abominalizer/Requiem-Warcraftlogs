@@ -13,6 +13,7 @@ import type {
   DefensiveKind,
   GuildHome,
   MultiPull,
+  GuildFight,
   GuildReportSummary,
   RaidBoss,
   RaidSpell,
@@ -94,14 +95,17 @@ async function gql<T>(
   query: string,
   variables: Record<string, unknown>,
   ttl: number | ((data: T) => number) = 10 * MINUTE,
+  opts: { persist?: boolean } = {},
 ): Promise<T> {
+  // persist: false = don't store the raw response in KV (the caller stores a compact result instead)
+  const persist = opts.persist ?? true;
   const raw = query + JSON.stringify(variables);
   const hit = process.env.WCL_NO_MEMCACHE ? undefined : memory.get(raw);
   if (hit && Date.now() - hit.at < hit.ttl) return hit.value as Promise<T>;
 
   const p = (async () => {
     const key = "q:" + (await sha256(raw));
-    const stored = await kvGet<{ data: T }>(key);
+    const stored = persist ? await kvGet<{ data: T }>(key) : null;
     if (stored) return { data: stored.data, ttl: typeof ttl === "number" ? ttl : ttl(stored.data) };
 
     if (process.env.WCL_DEBUG) console.log("[wcl] request", query.slice(0, 60).replace(/\s+/g, " "));
@@ -117,7 +121,7 @@ async function gql<T>(
     if (json.errors?.length) throw new WclError(json.errors.map((e) => e.message).join("; "));
     const data = json.data as T;
     const ms = typeof ttl === "number" ? ttl : ttl(data);
-    kvPut(key, { data }, ms);
+    if (persist) kvPut(key, { data }, ms);
     return { data, ttl: ms };
   })();
 
@@ -1166,4 +1170,80 @@ export async function fetchPhaseDamage(
         };
       }),
   };
+}
+
+// ---------------------------------------------------------------- hits per player for one spell, over all pulls of a boss
+
+export interface SpellHitsNight {
+  code: string;
+  date: number;
+  pulls: number;
+}
+
+export interface SpellHits {
+  nights: SpellHitsNight[]; // newest first
+  totalPulls: number;
+  players: {
+    name: string;
+    className: string;
+    hits: number;
+    damage: number;
+    /** report code -> hits that night */
+    perNight: Record<string, number>;
+  }[];
+}
+
+/**
+ * For one spell (all its IDs), how many times each player got hit over every pull of a boss.
+ * One damage-taken table per raid night, filtered to the spell (about 5 API points a night), all nights in
+ * one request per 10. Only the compact result is stored; finished nights never change, so it's kept 30 days.
+ */
+export async function fetchSpellHits(spellIds: number[], nights: { report: GuildReportSummary; fights: GuildFight[] }[]): Promise<SpellHits> {
+  const usable = nights.filter((n) => n.fights.length > 0);
+  const live = usable.some((n) => !isFinished(n.report.endTime));
+  const fingerprint = await sha256(JSON.stringify([spellIds, usable.map((n) => [n.report.code, n.fights.map((f) => f.id)])]));
+  const cacheKey = `spellhits:v1:${fingerprint}`;
+  const cached = await kvGet<SpellHits>(cacheKey);
+  if (cached) return cached;
+
+  const players = new Map<string, SpellHits["players"][number]>();
+  for (let i = 0; i < usable.length; i += 10) {
+    const chunk = usable.slice(i, i + 10);
+    const aliases = chunk
+      .map((n, ni) => {
+        const ids = n.fights.map((f) => f.id).join(",");
+        const s = Math.min(...n.fights.map((f) => f.startTime));
+        const e = Math.max(...n.fights.map((f) => f.endTime));
+        const tables = spellIds
+          .map((sid) => `a${sid}: table(fightIDs:[${ids}], dataType:DamageTaken, abilityID:${sid}, viewBy:Source, startTime:${s}, endTime:${e})`)
+          .join(" ");
+        return `n${ni}: report(code:"${n.report.code}"){ ${tables} }`;
+      })
+      .join("\n");
+    const d = await gql<{ reportData: Record<string, Record<string, any>> }>(`{ reportData{ ${aliases} } }`, {}, live ? 5 * MINUTE : FOREVER, {
+      persist: false,
+    });
+    chunk.forEach((n, ni) => {
+      for (const sid of spellIds) {
+        for (const e of tableEntries(d.reportData[`n${ni}`]?.[`a${sid}`])) {
+          if (e.type === "Pet" || e.type === "NPC" || e.type === "Boss") continue;
+          const hits = (e.hitCount ?? 0) + (e.tickCount ?? 0);
+          if (!hits && !e.total) continue;
+          const p = players.get(e.name) ?? { name: e.name, className: e.type, hits: 0, damage: 0, perNight: {} as Record<string, number> };
+          p.hits += hits;
+          p.damage += e.total ?? 0;
+          p.perNight[n.report.code] = (p.perNight[n.report.code] ?? 0) + hits;
+          players.set(e.name, p);
+        }
+      }
+    });
+  }
+
+  const result: SpellHits = {
+    nights: usable.map((n) => ({ code: n.report.code, date: n.report.startTime, pulls: n.fights.length })),
+    totalPulls: usable.reduce((s, n) => s + n.fights.length, 0),
+    players: [...players.values()].sort((a, b) => b.hits - a.hits),
+  };
+  kvPut(cacheKey, result, live ? 5 * MINUTE : FOREVER);
+  return result;
 }

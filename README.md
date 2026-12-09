@@ -15,6 +15,10 @@ It only works with Requiem's logs. Reports from other guilds are rejected.
 
 Every boss of the current raid with the enemy spells that hit us, taken from our best pull of each boss. Officers tick the spells nobody should get hit by (frontals, pools, swirls), and the ones no defensive can survive (executes, one-shots), then save with the officer password. Avoidable spells count as avoidable damage everywhere on the site; deaths to can't-be-survived spells aren't counted as "died pressing nothing". A ticked spell covers every spell ID with that name.
 
+## All pulls on a boss
+
+Every pull on a boss, grouped by raid night. **Hits by spell**: pick one of the boss's spells and count how many times each player got hit by it over every pull, with hits per pull for each raid night, to see who keeps getting hit and whether it improves.
+
 ## Raid night
 
 All boss pulls of the night, grouped by boss and difficulty. Each pull shows how far we got, the phase reached and how long it lasted.
