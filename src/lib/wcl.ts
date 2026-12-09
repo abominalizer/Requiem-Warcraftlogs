@@ -697,7 +697,7 @@ async function fetchDamageTakenSummary(
     keyOf.set(a.guid, key);
     const cur = byAbility.get(key) ?? { ability: ab(key, a.name, a.abilityIcon), total: 0, hits: 0 };
     cur.total += a.total;
-    cur.hits += (a.hitCount ?? 0) + (a.tickCount ?? 0);
+    cur.hits += hitsOf(a);
     byAbility.set(key, cur);
   }
 
@@ -763,7 +763,7 @@ export async function fetchRaidSpells(home: GuildHome): Promise<RaidBoss[]> {
         const cur: RaidSpell = spells.get(a.name) ?? { ids: [] as number[], name: a.name, icon: a.abilityIcon, total: 0, hits: 0 };
         if (!cur.ids.includes(a.guid)) cur.ids.push(a.guid);
         cur.total += a.total;
-        cur.hits += (a.hitCount ?? 0) + (a.tickCount ?? 0);
+        cur.hits += hitsOf(a);
         spells.set(a.name, cur);
       }
     }
@@ -1083,7 +1083,7 @@ export async function fetchForeignKill(
     const hostile =
       a.actorType === "Boss" || a.actorType === "NPC" || (sources.length > 0 && sources.every((x) => x.type === "Boss" || x.type === "NPC"));
     if (!hostile || !a.total) continue;
-    damageTaken.push({ id: a.guid, name: a.name, icon: a.abilityIcon, total: a.total, hits: (a.hitCount ?? 0) + (a.tickCount ?? 0) });
+    damageTaken.push({ id: a.guid, name: a.name, icon: a.abilityIcon, total: a.total, hits: hitsOf(a) });
   }
   const deaths = (rep.deaths?.data ?? [])
     .filter((e) => e.type === "death" && actors.get(e.targetID as number)?.type === "Player")
@@ -1172,6 +1172,11 @@ export async function fetchPhaseDamage(
   };
 }
 
+/** Times an ability landed: direct hits; for an ability that only ticks (a DoT, a ground effect), its ticks. */
+function hitsOf(e: { hitCount?: number; tickCount?: number }): number {
+  return e.hitCount || e.tickCount || 0;
+}
+
 // ---------------------------------------------------------------- hits per player for one spell, over all pulls of a boss
 
 export interface SpellHitsNight {
@@ -1181,6 +1186,8 @@ export interface SpellHitsNight {
 }
 
 export interface SpellHits {
+  /** "hits": direct hits only (DoT ticks ignored); "ticks": the spell only ticks, so ticks are counted */
+  counts: "hits" | "ticks";
   nights: SpellHitsNight[]; // newest first
   totalPulls: number;
   players: {
@@ -1202,11 +1209,12 @@ export async function fetchSpellHits(spellIds: number[], nights: { report: Guild
   const usable = nights.filter((n) => n.fights.length > 0);
   const live = usable.some((n) => !isFinished(n.report.endTime));
   const fingerprint = await sha256(JSON.stringify([spellIds, usable.map((n) => [n.report.code, n.fights.map((f) => f.id)])]));
-  const cacheKey = `spellhits:v1:${fingerprint}`;
+  const cacheKey = `spellhits:v2:${fingerprint}`;
   const cached = await kvGet<SpellHits>(cacheKey);
   if (cached) return cached;
 
   const players = new Map<string, SpellHits["players"][number]>();
+  const raw = new Map<string, { direct: number; ticks: number; perNight: Record<string, { direct: number; ticks: number }> }>();
   for (let i = 0; i < usable.length; i += 10) {
     const chunk = usable.slice(i, i + 10);
     const aliases = chunk
@@ -1227,19 +1235,36 @@ export async function fetchSpellHits(spellIds: number[], nights: { report: Guild
       for (const sid of spellIds) {
         for (const e of tableEntries(d.reportData[`n${ni}`]?.[`a${sid}`])) {
           if (e.type === "Pet" || e.type === "NPC" || e.type === "Boss") continue;
-          const hits = (e.hitCount ?? 0) + (e.tickCount ?? 0);
-          if (!hits && !e.total) continue;
+          const direct = e.hitCount ?? 0;
+          const ticks = e.tickCount ?? 0;
+          if (!direct && !ticks && !e.total) continue;
           const p = players.get(e.name) ?? { name: e.name, className: e.type, hits: 0, damage: 0, perNight: {} as Record<string, number> };
-          p.hits += hits;
+          const r = raw.get(e.name) ?? { direct: 0, ticks: 0, perNight: {} as Record<string, { direct: number; ticks: number }> };
+          r.direct += direct;
+          r.ticks += ticks;
+          const rn = (r.perNight[n.report.code] ??= { direct: 0, ticks: 0 });
+          rn.direct += direct;
+          rn.ticks += ticks;
+          raw.set(e.name, r);
           p.damage += e.total ?? 0;
-          p.perNight[n.report.code] = (p.perNight[n.report.code] ?? 0) + hits;
           players.set(e.name, p);
         }
       }
     });
   }
 
+  // Count the initial hits only (a DoT's ticks are ignored). A spell that never lands a direct hit
+  // (pure DoT or ground effect) is counted by its ticks instead, otherwise it would read 0 for everyone.
+  const anyDirect = [...raw.values()].some((r) => r.direct > 0);
+  const pick = (x: { direct: number; ticks: number }) => (anyDirect ? x.direct : x.ticks);
+  for (const [name, p] of players) {
+    const r = raw.get(name)!;
+    p.hits = pick(r);
+    p.perNight = Object.fromEntries(Object.entries(r.perNight).map(([code, x]) => [code, pick(x)]));
+  }
+
   const result: SpellHits = {
+    counts: anyDirect ? "hits" : "ticks",
     nights: usable.map((n) => ({ code: n.report.code, date: n.report.startTime, pulls: n.fights.length })),
     totalPulls: usable.reduce((s, n) => s + n.fights.length, 0),
     players: [...players.values()].sort((a, b) => b.hits - a.hits),

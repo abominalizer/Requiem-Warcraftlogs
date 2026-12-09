@@ -74,11 +74,16 @@ export async function SpellHitsSection({
           Count hits across all pulls
         </button>
         <span className="text-xs text-muted">
-          Counts every hit and damage tick on each player, over every raid
-          night.
+          Counts the initial hits on each player (DoT ticks ignored), over
+          every raid night.
         </span>
       </form>
 
+      {hits?.counts === "ticks" && hits.players.length > 0 && (
+        <p className="mb-2 text-xs text-warn">
+          {selected} never hits directly (it only ticks), so its ticks are counted.
+        </p>
+      )}
       {error && <p className="text-sm text-bad">{error}</p>}
       {selected && !hits && !error && (
         <p className="text-sm text-muted">Unknown spell for this boss.</p>
